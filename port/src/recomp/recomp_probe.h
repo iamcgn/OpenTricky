@@ -37,8 +37,14 @@ void recomp_probe_clear(void);
 void recomp_probe_list(char *out, size_t cap);
 void recomp_probe_init_from_env(void);
 
+/* RECOMP_NO_PROBE (CMake OT_SMALL_CODE): no probe at all, a load and a branch
+ * less in each of the ~83,000 blocks of translated code. */
+#ifdef RECOMP_NO_PROBE
+#define RECOMP_LOC(a) ((void)0)
+#else
 #define RECOMP_LOC(a) do { \
     if (__builtin_expect(g_probe_armed, 0)) recomp_probe_hit((uint32_t)(a)); \
 } while (0)
+#endif
 
 #endif /* RECOMP_PROBE_H */

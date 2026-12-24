@@ -274,6 +274,10 @@ static int decode_modrm_len(const uint8_t *m, int has_rex_b)
     return len;
 }
 
+#include "../platform/mmio_emul.h"   /* the forms another compiler emits (clang: test [mem], imm ...) */
+static uint64_t aci_emul_rd(void *u, uint32_t off, unsigned size) { (void)u; return aci_read(off, size); }
+static void aci_emul_wr(void *u, uint32_t off, uint64_t val, unsigned size) { (void)u; aci_write(off, val, size); }
+
 bool aci_hook_handle_mmio(PCONTEXT ctx, uint32_t fault_xbox_va, int is_write)
 {
     const uint8_t *ip = (const uint8_t *)ctx->Rip;
@@ -347,6 +351,11 @@ bool aci_hook_handle_mmio(PCONTEXT ctx, uint32_t fault_xbox_va, int is_write)
         *ctx_reg64(ctx, reg) = aci_read(off, sz) & (sz == 1 ? 0xFFu : 0xFFFFu);
         ctx->Rip += prefix_len + 2 + len;
         return true;
+    }
+
+    {   /* any other form: the general emulator (platform/mmio_emul.h) */
+        static const MmioEmulDev dev = { NULL, aci_emul_rd, aci_emul_wr };
+        if (mmio_emulate(ctx, off, &dev)) return true;
     }
 
     g_aci_decode_fail++;

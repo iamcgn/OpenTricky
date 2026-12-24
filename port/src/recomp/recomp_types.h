@@ -107,8 +107,16 @@ extern ptrdiff_t g_xbox_mem_offset;
  */
 /* Thread-local: each real Xbox thread (see bridge_PsCreateSystemThreadEx) gets its own
  * independent register state -- see the definition in xbox_memory_layout.c for why. */
-extern __thread uint32_t g_eax, g_ecx, g_edx, g_esp;
-extern __thread uint32_t g_ebx, g_esi, g_edi;
+#ifndef g_eax   /* one thread-local block, so translated code can hold its address */
+extern __thread uint32_t g_regs[7];
+#define g_eax g_regs[0]
+#define g_ecx g_regs[1]
+#define g_edx g_regs[2]
+#define g_esp g_regs[3]
+#define g_ebx g_regs[4]
+#define g_esi g_regs[5]
+#define g_edi g_regs[6]
+#endif
 
 /**
  * SEH frame pointer bridge.
@@ -645,8 +653,15 @@ static inline uint32_t xbox_resolve_uncached_alias(uint32_t va) {
  * uintptr_t cast preserves the overflow bits, landing us 4GB+ past
  * our mapping and causing access violations.
  */
+#ifdef RECOMP_FLAT_MEM
+/* Translated chunks, CMake OT_FLAT_MEM: the aliases are real views
+ * (xbox_flat_aliases in xbox_memory_layout.c), so an access is base + address
+ * with no range check. A third of the translated code was those checks. */
+#define XBOX_PTR(addr) ((uintptr_t)(uint32_t)(addr) + g_xbox_mem_offset)
+#else
 #define XBOX_PTR(addr) \
     ((uintptr_t)xbox_resolve_uncached_alias((uint32_t)(addr)) + g_xbox_mem_offset)
+#endif
 
 /*
  * Explicit fs:-relative (TIB) access.
@@ -662,19 +677,28 @@ static inline uint32_t xbox_resolve_uncached_alias(uint32_t va) {
 #define FS16(off)  (*(volatile uint16_t *)((uintptr_t)(g_xbox_tib_va + (off)) + g_xbox_mem_offset))
 #define FS32(off)  (*(volatile uint32_t *)((uintptr_t)(g_xbox_tib_va + (off)) + g_xbox_mem_offset))
 
+/* RECOMP_FAST_MEM (translated chunks only, CMake OT_FAST_MEM): plain accesses,
+ * so the compiler may keep guest stack slots and repeated reads in registers.
+ * Volatile otherwise: every access happens exactly as the game wrote it. */
+#ifdef RECOMP_FAST_MEM
+#define RECOMP_VOL
+#else
+#define RECOMP_VOL volatile
+#endif
+
 /** Read/write N bytes at a flat Xbox memory address. */
-#define MEM8(addr)   (*(volatile uint8_t  *)XBOX_PTR(addr))
-#define MEM16(addr)  (*(volatile uint16_t *)XBOX_PTR(addr))
-#define MEM32(addr)  (*(volatile uint32_t *)XBOX_PTR(addr))
+#define MEM8(addr)   (*(RECOMP_VOL uint8_t  *)XBOX_PTR(addr))
+#define MEM16(addr)  (*(RECOMP_VOL uint16_t *)XBOX_PTR(addr))
+#define MEM32(addr)  (*(RECOMP_VOL uint32_t *)XBOX_PTR(addr))
 
 /** Signed memory reads. */
-#define SMEM8(addr)  (*(volatile int8_t   *)XBOX_PTR(addr))
-#define SMEM16(addr) (*(volatile int16_t  *)XBOX_PTR(addr))
-#define SMEM32(addr) (*(volatile int32_t  *)XBOX_PTR(addr))
+#define SMEM8(addr)  (*(RECOMP_VOL int8_t   *)XBOX_PTR(addr))
+#define SMEM16(addr) (*(RECOMP_VOL int16_t  *)XBOX_PTR(addr))
+#define SMEM32(addr) (*(RECOMP_VOL int32_t  *)XBOX_PTR(addr))
 
 /** Float/double memory access. */
-#define MEMF(addr)   (*(volatile float    *)XBOX_PTR(addr))
-#define MEMD(addr)   (*(volatile double   *)XBOX_PTR(addr))
+#define MEMF(addr)   (*(RECOMP_VOL float    *)XBOX_PTR(addr))
+#define MEMD(addr)   (*(RECOMP_VOL double   *)XBOX_PTR(addr))
 
 /**
  * 128-bit SSE memory access.
@@ -783,7 +807,7 @@ extern __thread uint64_t g_mm[8];
 #define XMM_ANDNPS(d, s)     do { recomp_xmm_t _s_ = (s); int _i_;          for (_i_ = 0; _i_ < 4; _i_++) (d).u[_i_] = (~(d).u[_i_]) & _s_.u[_i_]; } while (0)
 
 /** A 64-bit memory operand, for the MMX loads and stores. */
-#define MEM64(addr)  (*(volatile uint64_t *)XBOX_PTR(addr))
+#define MEM64(addr)  (*(RECOMP_VOL uint64_t *)XBOX_PTR(addr))
 
 /*
  * MMX.

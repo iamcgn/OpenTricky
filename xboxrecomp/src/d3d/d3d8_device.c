@@ -2870,6 +2870,7 @@ static void host_output_resize(void)
     /* The texture mirror forgets its views (and its references) first */
     sc_ForgetTextures();
     /* the creation flags (latency, tearing) must be passed again */
+    { extern void d3d8_ctxproxy_finish(int present); d3d8_ctxproxy_finish(0); }
     hr = IDXGISwapChain_ResizeBuffers(s->swap_chain, 0, cw, ch, DXGI_FORMAT_UNKNOWN, d3d8_sync_swap_flags());
     if (FAILED(hr))
         fprintf(stderr, "D3D8: resizing the output to %ux%u failed: 0x%08lX\n",
@@ -4134,6 +4135,15 @@ static HRESULT host_present_impl(void)
     return hr;
 }
 
+#ifdef OT_UWP
+/* Xbox One (developer mode): the swap chain of the CoreWindow (port/uwp/uwp_swapchain.c).
+ * D3D11CreateDeviceAndSwapChain is mapped to it by port/uwp/uwp_redirect.h. */
+HRESULT WINAPI ot_uwp_D3D11CreateDeviceAndSwapChain(
+    IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL *, UINT, UINT,
+    const DXGI_SWAP_CHAIN_DESC *, IDXGISwapChain **, ID3D11Device **, D3D_FEATURE_LEVEL *,
+    ID3D11DeviceContext **);
+#endif
+
 static HRESULT d3d11_create_device_and_swap_chain(
     D3D8DeviceState *state,
     D3DPRESENT_PARAMETERS *pp)
@@ -4218,10 +4228,26 @@ static HRESULT d3d11_create_device_and_swap_chain(
         fprintf(stderr, "D3D8: Failed to create D3D11 device: 0x%08lX\n", hr);
         return hr;
     }
+    {   /* slow CPUs: the context's calls replayed on a second core (d3d8_ctxproxy.c) */
+        extern ID3D11DeviceContext *d3d8_ctxproxy_wrap(ID3D11DeviceContext *real);
+        state->d3d11_context = d3d8_ctxproxy_wrap(state->d3d11_context);
+    }
 
     /* All the renderer's shaders are of shader model 5 (vs_5_0, ps_5_0), which
      * a device below feature level 11_0 refuses. */
+#ifdef OT_UWP
+    /* The Xbox One gives a UWP title feature level 10_1 and no more: the
+     * shaders are compiled as model 4.1 there (d3d8_shcompile.c). */
+    {
+        extern void d3d8_shader_compile_set_level(unsigned feature_level);
+        d3d8_shader_compile_set_level((unsigned)feature_level);
+        fprintf(stderr, "D3D8: feature level %u_%u\n",
+                ((unsigned)feature_level >> 12) & 15u, ((unsigned)feature_level >> 8) & 15u);
+    }
+    if (feature_level < D3D_FEATURE_LEVEL_10_0) {
+#else
     if (feature_level < D3D_FEATURE_LEVEL_11_0) {
+#endif
         snprintf(s_gpu_step, sizeof s_gpu_step, "feature level %u_%u, 11_0 is needed",
                  ((unsigned)feature_level >> 12) & 15u, ((unsigned)feature_level >> 8) & 15u);
         fprintf(stderr, "D3D8: the graphics card offers Direct3D %s\n", s_gpu_step);

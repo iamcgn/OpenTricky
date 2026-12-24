@@ -70,3 +70,6 @@ hd-hud/
 *.dds
 # The launcher pictures of the HD HUD line show its art: shipped from outside git too.
 port/launcher/app/ui/previews/HdHud-*.png
+
+# Xbox port experiments: also translated game code
+port/src/recomp/gen_rl/

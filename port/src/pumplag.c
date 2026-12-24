@@ -203,9 +203,11 @@ static void grid_fence_wait(uint32_t r)
  * BlockOnResource relies on the header's stamp, which for a Grid record can
  * precede its draw (see 0x1017E0 below): XBOX_FIX_CONSTWAIT=1 first waits
  * for the Grid draw fence of that block. */
+int native_skip_mesh(void);         /* native_fast.c: a catch-up tick, never rendered */
 void hook_plag_001013D0(void)
 {
     uint32_t ctx = g_ecx;
+    if (native_skip_mesh()) { g_esp += 36u; return; }   /* ret 32 */
     if (s_fix > 0 && !d3d8_pump_alt_off()) {
         uint32_t r = MEM32(ctx + CTX_SET4) * BLK_SET + MEM32(ctx + CTX_SLOT);
         if (r < 4u * BLK_SET && s_gstamp[r]) { s_fx.pcalls++; grid_fence_wait(r); }

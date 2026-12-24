@@ -157,9 +157,11 @@ void hook_shadowvb_000FE260(void)
     sub_000FE260();
 }
 
+int native_skip_shadow(void);       /* native_fast.c: a catch-up tick, never rendered */
 void hook_shadowvb_001033D0(void);
 void hook_shadowvb_001033D0(void)
 {
+    if (native_skip_shadow()) { g_esp += 12u; return; }
     if (s_nshadowless) {
         uint32_t part = MEM32(g_esp + 4u), slot = MEM32(part + PART_SLOT);
         if (slot < VB_SLOTS && s_shadowless[slot] == part) {

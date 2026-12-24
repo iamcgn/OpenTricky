@@ -154,6 +154,20 @@ static void apu_mmio_note(uint32_t off, uint64_t val, int is_write)
     }
 }
 
+#include "../platform/mmio_emul.h"   /* the forms another compiler emits (clang: test [mem], imm ...) */
+static uint64_t apu_emul_rd(void *u, uint32_t off, unsigned size)
+{
+    (void)u;
+    g_apu_mmio_read_count++;
+    return mcpx_apu_mmio_read(g_apu_state, off, size);
+}
+static void apu_emul_wr(void *u, uint32_t off, uint64_t val, unsigned size)
+{
+    (void)u;
+    g_apu_mmio_write_count++;
+    mcpx_apu_mmio_write(g_apu_state, off, val, size);
+}
+
 static bool apu_decode_and_handle(PCONTEXT ctx, uint32_t mmio_offset, int is_write)
 {
     const uint8_t *ip = (const uint8_t *)ctx->Rip;
@@ -348,6 +362,11 @@ static bool apu_decode_and_handle(PCONTEXT ctx, uint32_t mmio_offset, int is_wri
         ctx->Rip += prefix_len + 1 + modrm_len;
         g_apu_mmio_write_count++;
         return true;
+    }
+
+    {   /* any other form: the general emulator (platform/mmio_emul.h) */
+        static const MmioEmulDev dev = { NULL, apu_emul_rd, apu_emul_wr };
+        if (mmio_emulate(ctx, mmio_offset, &dev)) return true;
     }
 
     /* Unrecognized */

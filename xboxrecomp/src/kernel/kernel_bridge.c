@@ -50,8 +50,16 @@ extern void nv2a_live_pb_capture(uint8_t *mem_base);
  * exactly, __thread included -- each genuine Xbox worker thread
  * gets its own register state; g_xbox_mem_offset is NOT thread-local, all
  * threads legitimately share the same Xbox address space mapping). */
-extern __thread uint32_t g_eax, g_ecx, g_edx, g_esp;
-extern __thread uint32_t g_ebx, g_esi, g_edi;
+#ifndef g_eax   /* one thread-local block, so translated code can hold its address */
+extern __thread uint32_t g_regs[7];
+#define g_eax g_regs[0]
+#define g_ecx g_regs[1]
+#define g_edx g_regs[2]
+#define g_esp g_regs[3]
+#define g_ebx g_regs[4]
+#define g_esi g_regs[5]
+#define g_edi g_regs[6]
+#endif
 extern __thread uint32_t g_seh_ebp;
 extern ptrdiff_t g_xbox_mem_offset;
 

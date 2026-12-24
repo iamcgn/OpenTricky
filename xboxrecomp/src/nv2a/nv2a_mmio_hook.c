@@ -116,6 +116,18 @@ static int decode_modrm_len(const uint8_t *ip, int has_rex_b)
  * Try to decode and handle the faulting instruction.
  * Returns true if successfully handled, false if unrecognized.
  */
+#include "../platform/mmio_emul.h"   /* the forms another compiler emits (clang: test [mem], imm ...) */
+static uint64_t nv2a_emul_rd(void *u, uint32_t off, unsigned size)
+{
+    g_mmio_read_count++;
+    return nv2a_mmio_read((NV2AState *)u, off, size);
+}
+static void nv2a_emul_wr(void *u, uint32_t off, uint64_t val, unsigned size)
+{
+    g_mmio_write_count++;
+    nv2a_mmio_write((NV2AState *)u, off, val, size);
+}
+
 static bool decode_and_handle(PCONTEXT ctx, uint32_t mmio_offset, int is_write)
 {
     const uint8_t *ip = (const uint8_t *)ctx->Rip;
@@ -354,6 +366,11 @@ static bool decode_and_handle(PCONTEXT ctx, uint32_t mmio_offset, int is_write)
         ctx->Rip += prefix_len + 1 + modrm_len;
         g_mmio_write_count++;
         return true;
+    }
+
+    {   /* any other form: the general emulator (platform/mmio_emul.h) */
+        MmioEmulDev dev = { nv2a, nv2a_emul_rd, nv2a_emul_wr };
+        if (mmio_emulate(ctx, mmio_offset, &dev)) return true;
     }
 
     /* Unrecognized instruction */

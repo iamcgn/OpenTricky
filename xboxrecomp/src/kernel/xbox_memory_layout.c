@@ -725,7 +725,16 @@ void xbox_occl_set_older(int on)
 
 int xbox_occl_older_on(void) { return g_occl_older != 0; }
 
-extern __thread uint32_t g_esi;           /* the game thread's esi (port/src/recomp/recomp_types.h) */
+#ifndef g_eax   /* one thread-local block (port/src/recomp/recomp_types.h) */
+extern __thread uint32_t g_regs[7];
+#define g_eax g_regs[0]
+#define g_ecx g_regs[1]
+#define g_edx g_regs[2]
+#define g_esp g_regs[3]
+#define g_ebx g_regs[4]
+#define g_esi g_regs[5]
+#define g_edi g_regs[6]
+#endif
 extern ptrdiff_t g_xbox_mem_offset;
 /*
  * Whose test is a report. The title numbers its visibility tests with a
@@ -1482,6 +1491,7 @@ static DWORD WINAPI xbox_pfifo_pump_thread(LPVOID param)
                 if (get_va) {
                     volatile uint32_t *get = (volatile uint32_t *)(mem_base + get_va);
                     uint32_t was = *get;
+                    { extern void d3d8_ctxproxy_ack(void); d3d8_ctxproxy_ack(); }   /* copies by reference are made */
                     *get = put;
                     if (was != put)
                         getwait_wake();
@@ -1758,6 +1768,25 @@ static int xbox_free_subranges(uintptr_t start, uintptr_t end,
  * one is released immediately before its view is mapped onto it. When all
  * of them succeed, the final layout is exactly what it was without them.
  */
+/* Flat aliases (xbox_flat_aliases below): the mirror slots that the ranges
+ * 0x80000000-0x84000000 and 0xF0000000-0xF4000000 touch are reserved as
+ * placeholders (Windows 10 1803+), which the views then replace atomically:
+ * nothing else can land in between. Without the API, an ordinary reservation,
+ * freed and remapped with retries. */
+typedef PVOID (WINAPI *flat_va2_t)(HANDLE, PVOID, SIZE_T, ULONG, ULONG, void *, ULONG);
+typedef PVOID (WINAPI *flat_mv3_t)(HANDLE, HANDLE, PVOID, ULONG64, SIZE_T, ULONG, ULONG, void *, ULONG);
+static flat_va2_t g_va2;
+static flat_mv3_t g_mv3;
+static BOOL g_flat_ph[XBOX_NUM_MIRRORS];
+
+static int flat_slot_hit(int m)
+{
+    uintptr_t lo = (uintptr_t)(m + 1) * g_memory_size, hi = lo + g_memory_size;
+    const char *e = getenv("XBOX_FLAT_ALIAS");
+    if (e && e[0] == '0') return 0;
+    return (lo < 0x84000000u && 0x80000000u < hi) || (lo < 0xF4000000u && 0xF0000000u < hi);
+}
+
 static void xbox_reserve_layout(uintptr_t gpu_mmio_offset)
 {
     uintptr_t base = (uintptr_t)g_memory_base;
@@ -1766,7 +1795,24 @@ static void xbox_reserve_layout(uintptr_t gpu_mmio_offset)
 
     for (m = 0; m < slots; m++) {
         void *want = (void *)(base + (uintptr_t)(m + 1) * g_memory_size);
-        void *got = VirtualAlloc(want, g_memory_size, MEM_RESERVE, PAGE_NOACCESS);
+        void *got;
+        if (flat_slot_hit(m)) {
+            if (!g_va2) {
+                HMODULE kb = GetModuleHandleA("kernelbase.dll");
+                if (kb) {
+                    g_va2 = (flat_va2_t)(void *)GetProcAddress(kb, "VirtualAlloc2FromApp");
+                    g_mv3 = (flat_mv3_t)(void *)GetProcAddress(kb, "MapViewOfFile3FromApp");
+                }
+            }
+            if (g_va2 && g_mv3
+                && g_va2(NULL, want, g_memory_size, MEM_RESERVE | 0x00040000u /* MEM_RESERVE_PLACEHOLDER */,
+                         PAGE_NOACCESS, NULL, 0) == want) {
+                g_flat_ph[m] = TRUE;
+                g_mirror_reserved[m] = FALSE;
+                continue;
+            }
+        }
+        got = VirtualAlloc(want, g_memory_size, MEM_RESERVE, PAGE_NOACCESS);
         if (got && got != want) {
             VirtualFree(got, 0, MEM_RELEASE);
             got = NULL;
@@ -1854,6 +1900,115 @@ static size_t xbox_map_mirror_parts(int m, uintptr_t addr)
 }
 
 /* Global offset accessible by recompiled code (via recomp_types.h) */
+/*
+ * Flat aliases. On the Xbox the first 64 MB of RAM are also visible at
+ * 0x80000000 (uncached) and 0xF0000000 (write-combined). The translated code
+ * resolves those with a chain of range checks on every memory access
+ * (xbox_resolve_uncached_alias); a build with RECOMP_FLAT_MEM drops the
+ * checks and computes base + address, so the two ranges must really be
+ * views of the first 64 MB. The RAM-wrap mirrors that cover them (140 MB
+ * steps, so not aligned with them) are remapped around the alias. The
+ * synthetic kernel header page (0x80010000) gets a private 64 KB block:
+ * the header, then a copy of what follows it in RAM (xbox_flat_fake_hdr).
+ */
+static int g_flat_ok;
+static void *g_flat_hdr_block;
+
+int xbox_flat_alias_ok(void) { return g_flat_ok; }
+
+/* A piece at Xbox VA xva: a view of the RAM section at sect_off, or (priv)
+ * private zeroed memory. ph: the range is a placeholder to replace, which is
+ * atomic; otherwise a free range, mapped with a few retries (something may
+ * have landed there since it was freed). */
+static int flat_piece(uintptr_t xva, uintptr_t sect_off, size_t len, int priv, int ph)
+{
+    void *want = (void *)((uintptr_t)g_memory_base + xva);
+    void *v = NULL;
+    int tries;
+    if (!len) return 1;
+    if (ph) {
+        VirtualFree(want, len, MEM_RELEASE | 0x00000002u /* MEM_PRESERVE_PLACEHOLDER: split it off */);
+        v = priv ? g_va2(NULL, want, len, MEM_RESERVE | MEM_COMMIT | 0x00004000u /* MEM_REPLACE_PLACEHOLDER */,
+                         PAGE_READWRITE, NULL, 0)
+                 : g_mv3(g_mapping_handle, NULL, want, (ULONG64)sect_off, len, 0x00004000u, PAGE_READWRITE, NULL, 0);
+    } else {
+        for (tries = 0; tries < 50; tries++) {
+            v = priv ? VirtualAlloc(want, len, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)
+                     : MapViewOfFileEx(g_mapping_handle, FILE_MAP_ALL_ACCESS, 0, (DWORD)sect_off, len, want);
+            if (v == want) break;
+            if (v) { if (priv) VirtualFree(v, 0, MEM_RELEASE); else UnmapViewOfFile(v); v = NULL; }
+            Sleep(2);
+        }
+    }
+    if (v != want) {
+        fprintf(stderr, "  FLAT: %s at Xbox VA 0x%08X (0x%X bytes, %s) failed: %lu\n", priv ? "block" : "view",
+                (unsigned)xva, (unsigned)len, ph ? "placeholder" : "free range", GetLastError());
+        return 0;
+    }
+    if (priv) g_flat_hdr_block = v;
+    return 1;
+}
+
+static void xbox_flat_aliases(int slots)
+{
+    static const uintptr_t alias[2] = { 0x80000000u, 0xF0000000u };
+    const uintptr_t alen = 0x04000000u, hdr = 0x80010000u, hdr_end = 0x80020000u;
+    const char *e = getenv("XBOX_FLAT_ALIAS");
+    int a, m, k, ok = 1, atomic = 0, plain = 0, holes = 0;
+    if (e && e[0] == '0') return;
+    for (m = 0; m < slots; m++) {
+        uintptr_t lo = (uintptr_t)(m + 1) * g_memory_size, hi = lo + g_memory_size, p;
+        int ph = g_flat_ph[m];
+        if (!flat_slot_hit(m)) continue;
+        if (ph) atomic++; else plain++;
+        if (!ph) {                      /* no placeholder: free the slot, then map its pieces */
+            if (g_mirror_views[m]) { UnmapViewOfFile(g_mirror_views[m]); g_mirror_views[m] = NULL; }
+            for (k = 0; k < XBOX_MIRROR_MAX_PARTS; k++)
+                if (g_mirror_parts[m][k].view) { UnmapViewOfFile(g_mirror_parts[m][k].view); g_mirror_parts[m][k].view = NULL; g_mirror_parts[m][k].len = 0; }
+            if (g_mirror_reserved[m]) { VirtualFree((void *)((uintptr_t)g_memory_base + lo), 0, MEM_RELEASE); g_mirror_reserved[m] = FALSE; }
+        }
+        for (p = lo; p < hi; ) {
+            uintptr_t end = hi;
+            int in = -1;
+            for (a = 0; a < 2; a++) {
+                if (p >= alias[a] && p < alias[a] + alen) in = a;
+                else if (alias[a] > p && alias[a] < end) end = alias[a];
+            }
+            if (in >= 0) {
+                end = alias[in] + alen < hi ? alias[in] + alen : hi;
+                if (p >= hdr && p < hdr_end) { if (hdr_end < end) end = hdr_end; }
+                else if (p < hdr && hdr < end) end = hdr;
+                if (p >= hdr && p < hdr_end) ok &= flat_piece(p, 0, end - p, 1, ph);
+                else ok &= flat_piece(p, p - alias[in], end - p, 0, ph);
+            } else if (ph) ok &= flat_piece(p, p - lo, end - p, 0, 1);
+            else {
+                /* The rest of the RAM mirror, where the range is free: as for
+                 * any mirror, something foreign in it leaves a hole there and
+                 * nothing else (the aliases are what the flat build needs). */
+                uintptr_t fs[XBOX_MIRROR_MAX_PARTS], nb = (uintptr_t)g_memory_base;
+                size_t fl[XBOX_MIRROR_MAX_PARTS];
+                int i, nf = xbox_free_subranges(nb + p, nb + end, fs, fl, XBOX_MIRROR_MAX_PARTS);
+                for (i = 0; i < nf; i++)
+                    if (!flat_piece(fs[i] - nb, fs[i] - nb - lo, fl[i], 0, 0)) holes++;
+                if (nf != 1 || fl[0] != end - p) holes++;
+            }
+            p = end;
+        }
+    }
+    g_flat_ok = ok && g_flat_hdr_block;
+    fprintf(stderr, "  FLAT: aliases 0x80000000 and 0xF0000000 %s (%d slots replaced atomically, %d remapped)\n",
+            g_flat_ok ? "mapped (flat addressing possible)" : "NOT complete", atomic, plain);
+    if (holes) fprintf(stderr, "  FLAT: %d hole(s) left in the RAM mirror next to an alias (foreign memory there)\n", holes);
+}
+
+/* After the synthetic header is written: fill the private block. */
+static void xbox_flat_fake_hdr(void)
+{
+    if (!g_flat_hdr_block) return;
+    memcpy(g_flat_hdr_block, (uint8_t *)g_memory_base + 0x10000u, 0x10000u);
+    memcpy(g_flat_hdr_block, (uint8_t *)g_memory_base + XBOX_FAKE_KERNEL_HEADER_VA, 0x1000u);
+}
+
 ptrdiff_t g_xbox_mem_offset = 0;
 
 /* Global registers for recompiled code (via recomp_types.h).
@@ -1866,9 +2021,8 @@ ptrdiff_t g_xbox_mem_offset = 0;
  * first place. Safe for threads CreateThread'd after this EXE's own TLS is initialized
  * (the historical DLL-TLS caveat with __thread doesn't apply to a statically
  * linked EXE's own threads). */
-__thread uint32_t g_eax = 0, g_ecx = 0, g_edx = 0, g_esp = 0;
+__thread uint32_t g_regs[7];   /* eax ecx edx esp ebx esi edi (recomp_types.h) */
 __thread int g_recomp_cf_in = 0;  /* carry across a lifted function boundary */
-__thread uint32_t g_ebx = 0, g_esi = 0, g_edi = 0;
 
 /* SEH frame pointer bridge (see recomp_types.h for explanation) -- thread-local for the
  * same reason as the registers above. */
@@ -2165,6 +2319,24 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                     found = 1;
                     break;
                 }
+            }
+        }
+
+        if (!found) {
+            /* A free 4 GB range of our own, found by reserving one and letting
+             * it go: the OS-chosen base below sits among the process's other
+             * allocations, and its mirror slots collide with them about one
+             * start in ten. */
+            void *big = VirtualAlloc(NULL, 0x100000000ull, MEM_RESERVE, PAGE_NOACCESS);
+            if (big) {
+                VirtualFree(big, 0, MEM_RELEASE);
+                if (xbox_probe_layout_free((uintptr_t)big, g_memory_size)) {
+                    g_memory_base = MapViewOfFileEx(g_mapping_handle, FILE_MAP_ALL_ACCESS, 0, 0,
+                                                    g_memory_size, big);
+                    if (g_memory_base && g_memory_base != big) { UnmapViewOfFile(g_memory_base); g_memory_base = NULL; }
+                    found = (g_memory_base != NULL);
+                }
+                fprintf(stderr, "  Base candidate 0x%p (a free 4 GB range): %s\n", big, found ? "used" : "not usable");
             }
         }
 
@@ -2547,6 +2719,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
         *(uint32_t *)(fake_header + 0x3C) = 0x80;  /* e_lfanew */
         fprintf(stderr, "  Kernel: fake PE header at Xbox VA 0x80010000 (redirected to VA 0x%08X)\n",
                 XBOX_FAKE_KERNEL_HEADER_VA);
+        xbox_flat_fake_hdr();
     }
 
     /*
@@ -2614,6 +2787,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                 break;
             }
             uintptr_t mirror_base = (uintptr_t)g_memory_base + mirror_offset;
+            if (g_flat_ph[m]) { mirrors_ok++; continue; }   /* mapped by xbox_flat_aliases, with the aliases */
             g_mirror_views[m] = xbox_map_mirror(m, mirror_base);
             if (g_mirror_views[m]) {
                 mirrors_ok++;
@@ -2625,6 +2799,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
             }
         }
         g_mirror_slots = m;
+        xbox_flat_aliases(m);
         fprintf(stderr, "  RAM mirror: %d/%d views mapped (covers %d MB)\n",
                 mirrors_ok, m,
                 (int)((mirrors_ok + 1) * g_memory_size / (1024 * 1024)));

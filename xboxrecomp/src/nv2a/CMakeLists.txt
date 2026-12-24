@@ -38,5 +38,5 @@ target_link_libraries(xbox_nv2a PRIVATE platform)
 # nv2a_live_pb.c creates the host D3D8 device the translator draws into
 target_link_libraries(xbox_nv2a PUBLIC xbox_d3d8)
 if(WIN32)
-    target_link_libraries(xbox_nv2a PRIVATE kernel32)
+    target_link_libraries(xbox_nv2a PRIVATE $<$<NOT:$<BOOL:${OT_UWP}>>:kernel32>)
 endif()

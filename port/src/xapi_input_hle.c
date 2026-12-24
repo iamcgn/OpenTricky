@@ -44,7 +44,16 @@
 #include "controls.h"
 #include "../../xboxrecomp/src/kernel/xbox_logstats.h"
 
-extern __thread uint32_t g_eax;
+#ifndef g_eax   /* one thread-local block, so translated code can hold its address */
+extern __thread uint32_t g_regs[7];
+#define g_eax g_regs[0]
+#define g_ecx g_regs[1]
+#define g_edx g_regs[2]
+#define g_esp g_regs[3]
+#define g_ebx g_regs[4]
+#define g_esi g_regs[5]
+#define g_edi g_regs[6]
+#endif
 uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment);
 
 /* xboxrecomp/src/input -- declared here rather than including its header,

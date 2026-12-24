@@ -46,6 +46,8 @@ typedef struct {
     struct { DWORD64 key; unsigned n; } site[MAX_SITES];
 } ProfThread;
 
+volatile int g_prof_phase;      /* set by the port: 1 in a race tick, 2 in a race render */
+
 static ProfThread *s_threads;
 static int s_nthreads;
 
@@ -219,6 +221,8 @@ static DWORD WINAPI prof_main(LPVOID arg)
             c.ContextFlags = s_via ? CONTEXT_FULL : CONTEXT_CONTROL;
             if (GetThreadContext(t->h, &c)) {
                 key = site_key(c.Rip, exe_lo, exe_hi);
+                /* the game's phase (1 tick, 2 render) rides above the 4 GB of the offset */
+                if (!(key >> 48)) key += (DWORD64)(unsigned)g_prof_phase << 32;
                 /* Inside Windows or a driver: also name the executable's code
                  * that led there, by unwinding the suspended thread's stack
                  * with the x64 unwind tables (both the system DLLs and this
@@ -306,15 +310,15 @@ static DWORD WINAPI prof_main(LPVOID arg)
                 DWORD64 key = ((DWORD64)rows[k][1] << 32) | rows[k][0];
                 double pct = 100.0 * rows[k][2] / t->samples;
                 if ((key & MOD_TAG) && (key & VIA_TAG)) {
-                    fprintf(stderr, "[PROFILE]   %5.1f%%  system via exe+0x%08llX\n", pct,
+                    fprintf(stderr, "[PROFILE]   %7.3f%%  system via exe+0x%08llX\n", pct,
                             (unsigned long long)(key & 0xFFFFFFFFull));
                 } else if (key & MOD_TAG) {
                     char name[MAX_PATH] = "?";
                     if (key != MOD_TAG) GetModuleBaseNameA(GetCurrentProcess(),
                                                            (HMODULE)(uintptr_t)(key & ~MOD_TAG), name, sizeof name);
-                    fprintf(stderr, "[PROFILE]   %5.1f%%  %s\n", pct, name);
+                    fprintf(stderr, "[PROFILE]   %7.3f%%  %s\n", pct, name);
                 } else {
-                    fprintf(stderr, "[PROFILE]   %5.1f%%  exe+0x%08llX\n", pct,
+                    fprintf(stderr, "[PROFILE]   %7.3f%%  exe+0x%08llX\n", pct,
                             (unsigned long long)(key - exe_lo));
                 }
             }

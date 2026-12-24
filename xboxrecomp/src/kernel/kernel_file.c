@@ -15,6 +15,7 @@
  */
 
 #define _GNU_SOURCE   /* FNM_CASEFOLD */
+#include <stddef.h>   /* offsetof (clang does not get it through another header) */
 #include "kernel.h"
 #include "xbox_xdvdfs.h"
 #include "xbox_file_hook.h"

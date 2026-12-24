@@ -85,6 +85,9 @@ echo "== [2] copy into gen/"
 if [ -d "$GEN" ]; then rm -rf "$ROOT/build/gen.prev"; mv "$GEN" "$ROOT/build/gen.prev"; fi
 mkdir -p "$(dirname "$GEN")"
 cp -r "$FRESH" "$GEN"
+# Git for Windows' bash (no MSYS2): its grep keeps the CR of the files Python
+# wrote and $'\r' is lost from the patterns below, so nothing matches. LF only.
+sed -i 's/\r$//' "$GEN"/*.c "$GEN"/*.h
 
 echo "== [3] link hookups"
 cp "$FORK/recomp_fork_shim.c" "$GEN/"

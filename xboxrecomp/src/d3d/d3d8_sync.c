@@ -1622,6 +1622,7 @@ HRESULT d3d8_sync_present(IDXGISwapChain *sc, double *dxgi_ms)
     if (s_before_present) s_before_present();   /* the reports done during the waits (O-B) */
     t1 = now_ms();
     wait_ms = t1 - t0;
+    { extern void d3d8_ctxproxy_finish(int present); d3d8_ctxproxy_finish(1); }
     hr = IDXGISwapChain_Present(sc, sync, flags);
     sc_ForgetAll();                     /* the runtime, and any overlay hooked on Present, may change bindings there */
     if (S6.on && S6.s_prev > 0.0) {                         /* the refresh planned for this Present */

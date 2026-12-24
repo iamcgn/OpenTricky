@@ -11,7 +11,7 @@ if(WIN32)
     # which Windows 10/11 only have with the old DirectX runtime installed.
     # XInput 1.4 ships with Windows 8 and later. MSVC's xinput.lib is 1.4.
     if(MINGW)
-        target_link_libraries(xbox_input PUBLIC platform xinput1_4)
+        target_link_libraries(xbox_input PUBLIC platform $<$<NOT:$<BOOL:${OT_UWP}>>:xinput1_4>)
     else()
         target_link_libraries(xbox_input PUBLIC platform xinput)
     endif()

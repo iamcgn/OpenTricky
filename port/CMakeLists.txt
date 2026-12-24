@@ -26,6 +26,11 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 # pad_sdl.c uses it. OFF: no SDL3 in the executable, XInput only. Added
 # before the definitions below so that SDL builds as the launcher's does.
 option(SSX_PS_PADS "Read the controllers XInput does not give (PlayStation, Steam, Switch ...; SDL3)" ON)
+# Xbox One, developer mode (port/uwp/): the game is a DLL the UWP shell
+# (port/uwp/shell) loads; SDL3 has no UWP backend, the console's pads are XInput.
+if(OT_UWP)
+    set(SSX_PS_PADS OFF CACHE BOOL "" FORCE)
+endif()
 if(SSX_PS_PADS)
     set(SDL_SHARED OFF CACHE BOOL "" FORCE)
     set(SDL_STATIC ON CACHE BOOL "" FORCE)
@@ -114,11 +119,39 @@ endif()
 set(XBOXRECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../xboxrecomp" CACHE PATH
     "Path to the xboxrecomp toolkit root directory")
 add_subdirectory(${XBOXRECOMP_DIR} ${CMAKE_BINARY_DIR}/xboxrecomp)
+if(OT_UWP)
+    # uwp/uwp_redirect.h before every hand-written source (not the translated
+    # game, which calls nothing of Windows): "this module" and its folder.
+    set(OT_UWP_REDIRECT "${CMAKE_CURRENT_SOURCE_DIR}/uwp/uwp_redirect.h")
+    foreach(t xbox_kernel xbox_d3d8 xbox_dsound xbox_input xbox_apu xbox_nv2a)
+        if(TARGET ${t})
+            target_compile_options(${t} PRIVATE -include "${OT_UWP_REDIRECT}")
+        endif()
+    endforeach()
+endif()
 
 # ── Translated game code ───────────────────────────────────────────────────
 # CONFIGURE_DEPENDS so regenerating picks up added or removed files without a
 # manual re-configure.
-file(GLOB RECOMP_GEN_SOURCES CONFIGURE_DEPENDS "src/recomp/gen/*.c")
+# OT_RECOMP_GEN_DIR: another folder of translated chunks, e.g. src/recomp/gen_rl
+# written by tools/reglocal.py (register-local form, faster on slow CPUs).
+set(OT_RECOMP_GEN_DIR "src/recomp/gen" CACHE STRING "Folder of the translated chunks")
+file(GLOB RECOMP_GEN_SOURCES CONFIGURE_DEPENDS "${OT_RECOMP_GEN_DIR}/*.c")
+option(OT_SMALL_CODE "Translated chunks: optimise for size, no block probes (small instruction caches)" OFF)
+set(OT_SMALL_CODE_OPT "-Os" CACHE STRING "Optimisation level of the chunks with OT_SMALL_CODE")
+if(OT_SMALL_CODE)
+    set_property(SOURCE ${RECOMP_GEN_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS RECOMP_NO_PROBE)
+    set_property(SOURCE ${RECOMP_GEN_SOURCES} APPEND PROPERTY COMPILE_OPTIONS ${OT_SMALL_CODE_OPT})
+endif()
+option(OT_FLAT_MEM "Translated chunks: base + address, no alias checks (needs the flat alias views)" OFF)
+if(OT_FLAT_MEM)
+    set_property(SOURCE ${RECOMP_GEN_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS RECOMP_FLAT_MEM)
+    set_property(SOURCE src/main.c APPEND PROPERTY COMPILE_DEFINITIONS OT_FLAT_MEM_BUILD)
+endif()
+option(OT_FAST_MEM "Translated chunks: non-volatile guest memory accesses" OFF)
+if(OT_FAST_MEM)
+    set_source_files_properties(${RECOMP_GEN_SOURCES} PROPERTIES COMPILE_DEFINITIONS RECOMP_FAST_MEM COMPILE_OPTIONS -fno-strict-aliasing)
+endif()
 if(NOT RECOMP_GEN_SOURCES)
     message(FATAL_ERROR
         "port/src/recomp/gen/ is empty: the translated game code has not been "
@@ -181,6 +214,7 @@ set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/ssx_recomp.rc" PROPERTI
 
 set(GAME_SOURCES
     src/main.c
+    src/native_fast.c
     src/launcher.c
     src/settings.c
     src/controls.c
@@ -237,17 +271,39 @@ message(STATUS "Build identity for crash reports: ${SSX_BUILD_ID}")
 set_source_files_properties(src/crashreport.c PROPERTIES
     COMPILE_DEFINITIONS "SSX_BUILD_ID=\"${SSX_BUILD_ID}\"")
 
+if(OT_UWP)
+    add_library(${PROJECT_NAME} SHARED
+        ${GAME_SOURCES}
+        ${RECOMP_GEN_SOURCES}
+        uwp/uwp_shims.c
+        uwp/uwp_entry.c
+        uwp/uwp_swapchain.c uwp/uwp_mem.c
+    )
+    set_target_properties(${PROJECT_NAME} PROPERTIES PREFIX "")
+    target_link_options(${PROJECT_NAME} PRIVATE -Wl,--exclude-all-symbols)
+    foreach(f ${GAME_SOURCES} uwp/uwp_entry.c uwp/uwp_swapchain.c uwp/uwp_mem.c)
+        if(NOT f MATCHES "\\.rc$")
+            set_source_files_properties(${f} PROPERTIES COMPILE_OPTIONS "-include;${OT_UWP_REDIRECT}")
+        endif()
+    endforeach()
+    target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/uwp)
+else()
 add_executable(${PROJECT_NAME} WIN32
     ${GAME_SOURCES}
     ${RECOMP_GEN_SOURCES}
 )
+endif()
 
 # Name the executable after the title in the XBE certificate ("SSX Tricky"),
 # falling back to that name when no XBE is present.
 include(${XBOXRECOMP_DIR}/cmake/XbeTitleName.cmake)
 xbe_title_name(GAME_TITLE "${CMAKE_CURRENT_SOURCE_DIR}/../game_files/default.xbe"
                FALLBACK "SSX Tricky")
-set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "${GAME_TITLE}")
+if(OT_UWP)
+    set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "ssx_tricky")
+else()
+    set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "${GAME_TITLE}")
+endif()
 message(STATUS "Executable will be named: ${GAME_TITLE}.exe")
 
 target_link_libraries(${PROJECT_NAME} PRIVATE xboxrecomp)
@@ -267,7 +323,9 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     # no C / C++ runtime DLL beside the game
     target_link_options(${PROJECT_NAME} PRIVATE -static-libstdc++ -static-libgcc)
 endif()
-target_link_libraries(${PROJECT_NAME} PRIVATE dwmapi)
+if(NOT OT_UWP)
+    target_link_libraries(${PROJECT_NAME} PRIVATE dwmapi)
+endif()
 
 # Screenshots (src/hostui.c): the PNG writer of miniz 3.1.2, MIT
 # (third_party/miniz, unmodified, also in the launcher), deflate only.
@@ -294,14 +352,14 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     d3d11
     dxgi
     dxguid
-    $<IF:$<BOOL:${MINGW}>,xinput1_4,xinput>   # XInput 1.4 ships with Windows
-    winmm
+    $<$<NOT:$<BOOL:${OT_UWP}>>:$<IF:$<BOOL:${MINGW}>,xinput1_4,xinput>>   # XInput 1.4 ships with Windows
+    $<$<NOT:$<BOOL:${OT_UWP}>>:winmm>
     # Launcher: controls dialog, file/folder pickers, shell
-    comctl32
-    ole32
-    shell32
+    $<$<NOT:$<BOOL:${OT_UWP}>>:comctl32>
+    $<$<NOT:$<BOOL:${OT_UWP}>>:ole32>
+    $<$<NOT:$<BOOL:${OT_UWP}>>:shell32>
     uuid
-    d3dcompiler
+    $<IF:$<BOOL:${OT_UWP}>,d3dcompiler_47,d3dcompiler>
 )
 
 # Host tests of the settings registry and settings.ini (no game):

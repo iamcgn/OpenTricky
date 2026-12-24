@@ -446,6 +446,9 @@ int d3d8_nv2a_add_ps(unsigned long long key, const char *hlsl, int len)
 static unsigned g_nv_maps;
 static void map_note(ID3D11Resource *r, D3D11_MAP how, unsigned long long cyc);
 
+extern void d3d8_ctxproxy_put(void *dst, const void *src, UINT len, int stable);   /* a write into such a Map */
+extern void d3d8_ctxproxy_range(UINT off, UINT len);    /* the range the next Map writes (d3d8_ctxproxy.c) */
+
 static HRESULT nv_map(ID3D11DeviceContext *ctx, ID3D11Resource *r, D3D11_MAP how, D3D11_MAPPED_SUBRESOURCE *m)
 {
     unsigned long long t;
@@ -562,6 +565,7 @@ static int cbr_draw(ID3D11DeviceContext *ctx, const void *vsc, int vsc_changed, 
         need = a_vsc + a_par + a_psc;
     }
     if (need) {
+        d3d8_ctxproxy_range(g_cbr_off, need);
         if (FAILED(nv_map(ctx, (ID3D11Resource *)g_cbr, how, &m))) return 0;
         if (write_vsc) {
             memcpy((uint8_t *)m.pData + g_cbr_off, vsc, vsc_size);
@@ -1067,6 +1071,7 @@ static UINT ib_upload(ID3D11DeviceContext *ctx, const uint32_t *idx, UINT n)
     }
     if (size > IB_RING_SIZE) return (UINT)-1;
     if (g_ib_off + size > IB_RING_SIZE) { g_ib_off = 0; how = D3D11_MAP_WRITE_DISCARD; }
+    d3d8_ctxproxy_range(g_ib_off, size);
     if (FAILED(nv_map(ctx, (ID3D11Resource *)g_ib_ring, how, &m)))
         return (UINT)-1;
     off = g_ib_off;
@@ -1256,6 +1261,7 @@ static uint8_t *vi_ring_map(ID3D11DeviceContext *ctx, UINT size, UINT *off)
         g_vi_safe = g_vi_lap * g_vi_size;
         g_vi_discards++;
     }
+    d3d8_ctxproxy_range(g_vi_off, size);
     if (FAILED(nv_map(ctx, (ID3D11Resource *)g_vi_ring, how, &m))) {
         g_vi_off = g_vi_size;           /* the next Map begins a new lap: never over bytes in an unknown state */
         return NULL;
@@ -1975,12 +1981,13 @@ int d3d8_nv2a_draw_program_gpu(const Nv2aVshDraw *d)
         w = vi_ring_map(ctx, total, &base);
         if (!w) return 0;
         for (g = 0; g < ngrp; g++) {
-            memcpy(w + rel[g], grp[g].base, grp[g].size);
+            d3d8_ctxproxy_put(w + rel[g], grp[g].base, grp[g].size,
+                              d->mem_lo && grp[g].base >= d->mem_lo && grp[g].base + grp[g].size <= d->mem_hi);
             vbs[g] = g_vi_ring;
             offs[g] = base + rel[g];
             strides[g] = grp[g].stride;
         }
-        memcpy(w + ib_rel, d->indices, d->nindices * 4u);
+        d3d8_ctxproxy_put(w + ib_rel, d->indices, d->nindices * 4u, 0);
         nv_unmap(ctx, (ID3D11Resource *)g_vi_ring);
         ib_buf = g_vi_ring;
         ib_off = base + ib_rel;

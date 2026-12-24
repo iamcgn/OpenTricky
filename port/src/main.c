@@ -240,8 +240,16 @@ static BOOL log_open_shared(const char *path)
  * code below reads whichever thread's state it runs on, which is correct: a
  * crash is always reported from the thread that actually faulted. */
 
-extern __thread uint32_t g_eax, g_ecx, g_edx, g_esp;
-extern __thread uint32_t g_ebx, g_esi, g_edi;
+#ifndef g_eax   /* one thread-local block, so translated code can hold its address */
+extern __thread uint32_t g_regs[7];
+#define g_eax g_regs[0]
+#define g_ecx g_regs[1]
+#define g_edx g_regs[2]
+#define g_esp g_regs[3]
+#define g_ebx g_regs[4]
+#define g_esi g_regs[5]
+#define g_edi g_regs[6]
+#endif
 extern __thread uint32_t g_seh_ebp;
 void recomp_probe_init_from_env(void);
 extern ptrdiff_t g_xbox_mem_offset;
@@ -1354,6 +1362,17 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         free(xbe_data);
         return 1;
     }
+#ifdef OT_FLAT_MEM_BUILD
+    {   /* this build's translated code has no alias checks */
+        extern int xbox_flat_alias_ok(void);
+        if (!xbox_flat_alias_ok()) {
+            fprintf(stderr, "FATAL: the flat alias views (0x80000000, 0xF0000000) could not be mapped; "
+                            "this build needs them (OT_FLAT_MEM)\n");
+            fflush(stderr);
+            ExitProcess(3);
+        }
+    }
+#endif
 
     g_xbox_mem_offset = xbox_GetMemoryOffset();
     /* Trap the AC'97 aperture so its registers get device semantics rather

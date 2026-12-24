@@ -134,6 +134,17 @@ static int shc_key(const char *src, size_t len, const char *name, const D3D_SHAD
     return 1;
 }
 
+/* A device below feature level 11_0 (the Xbox One gives a UWP title 10_1)
+ * takes no shader model 5 bytecode: every "xs_5_0" profile is then compiled
+ * as "xs_4_1" (10_1) or "xs_4_0" (10_0). The renderer's shaders use nothing
+ * of model 5 but the name; one that does fails here with the compiler's
+ * message, as any other compile error. 0 = model 5 as written. */
+static int s_shader_model_low;
+void d3d8_shader_compile_set_level(unsigned feature_level)
+{
+    s_shader_model_low = feature_level >= 0xb000 ? 0 : feature_level >= 0xa100 ? 41 : 40;
+}
+
 HRESULT d3d8_shader_compile(const char *src, SIZE_T len, const char *name,
                             const D3D_SHADER_MACRO *defs, const char *entry, const char *profile,
                             UINT flags, ID3DBlob **code, ID3DBlob **err, int *hit)
@@ -142,6 +153,15 @@ HRESULT d3d8_shader_compile(const char *src, SIZE_T len, const char *name,
     void *bin;
     size_t n = 0;
     HRESULT hr;
+    char low[16];
+    size_t pl = strlen(profile);
+
+    if (s_shader_model_low && pl >= 6 && pl < sizeof low && strcmp(profile + pl - 4, "_5_0") == 0) {
+        memcpy(low, profile, pl + 1);
+        low[pl - 3] = '4';
+        low[pl - 1] = s_shader_model_low == 41 ? '1' : '0';
+        profile = low;
+    }
 
     if (hit) *hit = 0;
     if (!shc_on() || !shc_key(src, (size_t)len, name, defs, entry, profile, flags, &id))

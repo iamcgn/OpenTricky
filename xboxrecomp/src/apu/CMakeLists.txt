@@ -36,7 +36,7 @@ if(MSVC)
 endif()
 
 if(WIN32)
-    target_link_libraries(xbox_apu PRIVATE platform kernel32 winmm)
+    target_link_libraries(xbox_apu PRIVATE platform $<$<NOT:$<BOOL:${OT_UWP}>>:kernel32> $<$<NOT:$<BOOL:${OT_UWP}>>:winmm>)
 else()
     # Linux: platform layer (Win32 primitives on POSIX) + SDL2 audio + libm
     find_package(SDL2 REQUIRED)
